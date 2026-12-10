@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PC Pocket">
+  <title>PC Pocket</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="gate" class="gate hidden">
+    <div class="gateCard">
+      <h1>PC Pocket</h1>
+      <p class="muted">Enter the token from the PC tray menu.</p>
+      <form id="tokenForm">
+        <input id="tokenInput" type="password" autocomplete="off" autocapitalize="off"
+               spellcheck="false" placeholder="Token" required>
+        <button type="submit" class="primary">Connect</button>
+      </form>
+      <p id="gateMsg" class="err"></p>
+      <p class="muted small">The tray link fills the token in for you.</p>
+      <button id="findBtn" class="ghost wide">Find my PC</button>
+    </div>
+  </div>
+
+  <div id="finder" class="gate hidden">
+    <div class="gateCard">
+      <h1>Find my PC</h1>
+      <p id="finderStatus" class="muted">Looking for PC Pocket…</p>
+      <div id="finderList" class="finderList"></div>
+      <label class="finderAdd">Add address
+        <input id="addressInput" placeholder="192.168.1.20 or name.local"
+               inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <div class="grid2">
+        <button id="finderRetry" class="ghost">Try again</button>
+        <button id="finderAddBtn" class="primary">Connect</button>
+      </div>
+      <button id="finderClose" class="ghost wide">Back</button>
+    </div>
+  </div>
+
+  <header class="statusbar">
+    <span id="dot" class="dot"></span>
+    <span id="conn">Offline</span>
+    <span id="fps" class="muted">0 fps</span>
+    <span id="pcname" class="pill">PC</span>
+    <button id="stopBtn" class="stop">Stop control</button>
+  </header>
+
+  <main>
+    <section class="screenWrap">
+      <img id="screen" alt="" aria-hidden="true">
+      <div id="screenMsg" class="screenMsg">Connecting…</div>
+    </section>
+
+    <div class="controls">
+      <section id="trackpad" class="pad" aria-label="Trackpad">
+        <div class="padHint">
+          <strong>Trackpad</strong>
+          <span>Drag to move · Tap to click</span>
+        </div>
+      </section>
+
+      <div class="padButtons">
+        <button class="big" data-click="left">Left click</button>
+        <button class="big" data-click="right">Right click</button>
+        <button class="big" id="dblBtn">Double click</button>
+        <button class="big" id="scrollUp">Scroll ↑</button>
+        <button class="big" id="scrollDown">Scroll ↓</button>
+        <button class="big" id="kbBtn">Keyboard</button>
+      </div>
+
+      <nav class="tabs">
+        <button class="tab active" data-tab="shortcuts">Shortcuts</button>
+        <button class="tab" data-tab="apps">Apps</button>
+        <button class="tab" data-tab="sites">Sites</button>
+        <button class="tab" data-tab="power">Power</button>
+        <button class="tab" data-tab="settings">Settings</button>
+      </nav>
+
+      <section class="panel active" id="panel-shortcuts">
+        <div class="rowHead">
+          <h2>Shortcuts</h2>
+          <div class="rowActions">
+            <button id="editShortcuts" class="ghost">Edit</button>
+            <button id="addShortcut" class="ghost">+ Add</button>
+          </div>
+        </div>
+        <div id="shortcutList" class="chips"></div>
+        <p class="muted small">Saved on the PC in data/shortcuts.json.</p>
+      </section>
+
+      <section class="panel" id="panel-apps">
+        <div class="rowHead">
+          <h2>Apps</h2>
+          <button id="refreshApps" class="ghost">Refresh</button>
+        </div>
+        <input id="appSearch" class="search" type="search" placeholder="Search apps" autocomplete="off">
+        <ul id="appList" class="list"></ul>
+        <p id="appEmpty" class="muted small hidden">No apps found.</p>
+      </section>
+
+      <section class="panel" id="panel-sites">
+        <div class="rowHead">
+          <h2>Sites</h2>
+          <button id="addSite" class="ghost">+ Add</button>
+        </div>
+        <div id="siteList" class="list"></div>
+        <p class="muted small">Sites open in the PC's default browser.</p>
+      </section>
+
+      <section class="panel" id="panel-power">
+        <h2>Power</h2>
+        <div class="grid2">
+          <button id="lockBtn" class="big">Lock screen</button>
+          <button id="sleepBtn" class="big">Sleep</button>
+          <button id="restartBtn" class="big danger">Restart</button>
+        </div>
+        <p class="muted small">Lock, sleep and restart are off by default. Turn them on in
+          data/settings.json on the PC.</p>
+        <h2>Control</h2>
+        <button id="stopBtn2" class="stop wide">Stop control</button>
+        <p class="muted small">“Stop control” blocks mouse and keyboard input from this phone.</p>
+      </section>
+
+      <section class="panel" id="panel-settings">
+        <h2>Screen quality</h2>
+        <label class="slider">Quality <span id="qualityVal">65</span>
+          <input id="quality" type="range" min="30" max="90" step="5">
+        </label>
+        <label class="slider">Size <span id="scaleVal">100%</span>
+          <input id="scale" type="range" min="25" max="100" step="5">
+        </label>
+        <button id="saveSettings" class="big primary">Save screen settings</button>
+        <p class="muted small">Lower quality and size use less mobile data.</p>
+        <h2>This phone</h2>
+        <button id="findFromSettings" class="ghost wide">Find my PC</button>
+        <button id="forgetToken" class="ghost wide">Forget token</button>
+      </section>
+    </div>
+  </main>
+
+  <div id="keyboard" class="sheet hidden">
+    <div class="sheetHead">
+      <strong>Keyboard</strong>
+      <button id="kbClose" class="ghost">Close</button>
+    </div>
+    <textarea id="kbText" rows="2" placeholder="Type text for the PC"></textarea>
+    <div class="grid2">
+      <button id="kbSend" class="big primary">Send text</button>
+      <button id="kbEnter" class="big">Enter</button>
+    </div>
+    <div id="keyGrid" class="keyGrid"></div>
+  </div>
+
+  <dialog id="formDialog">
+    <form id="formForm">
+      <h2 id="formTitle">Add</h2>
+      <div id="formFields"></div>
+      <div class="grid2">
+        <button type="button" id="formCancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

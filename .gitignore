@@ -1,0 +1,20 @@
+# Python and virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local data: token, bind config, settings, caches, icons
+data/
+
+# Never commit secrets or machine settings
+data/token.txt
+data/config.json
+data/settings.json
+
+# Icons are drawn on the PC by agent/make_icons.py
+agent/static/icons/*.png
+
+# Logs
+*.log
+logs/

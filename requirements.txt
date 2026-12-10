@@ -1,0 +1,11 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+websockets>=12
+mss>=9.0
+pydirectinput>=1.0.4
+pillow>=10.0
+pystray>=0.19
+psutil>=5.9
+zeroconf>=0.132
+qrcode[pil]>=7.4
+pywin32>=306; sys_platform == "win32"
