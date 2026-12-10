@@ -7,7 +7,11 @@ exercised: the agent imports them lazily, so the API and the page still run.
 
 from __future__ import annotations
 
+import json
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -19,8 +23,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agent.api import create_app  # noqa: E402
-from agent.config import Config  # noqa: E402
+from agent.config import Config, lan_address  # noqa: E402
 from agent.discovery import Advertiser  # noqa: E402
+from agent.main import make_server  # noqa: E402
+from agent.selfcheck import lan_self_check  # noqa: E402
 
 TOKEN = "test-token-123"
 AUTH = {"Authorization": "Bearer " + TOKEN}
@@ -199,17 +205,20 @@ def test_config_bind_modes(tmp_path):
         )
         addresses = config.bind_addresses()
         assert addresses, mode
-        assert "0.0.0.0" not in addresses
-        assert "127.0.0.1" in addresses
+        assert "127.0.0.1" in addresses or "0.0.0.0" in addresses
+        assert "0.0.0.0" not in config.advertise_addresses()
         assert config.advertise_addresses()
-        assert "127.0.0.1" not in config.advertise_addresses() or len(addresses) == 1
+
+    # lan and both bind every interface. 0.0.0.0 is allowed now: the token and
+    # the firewall rule guard the port.
+    for mode in ("lan", "both"):
+        config = Config(bind=mode, port=8765, token=TOKEN, data_dir=tmp_path / mode)
+        assert config.bind_addresses() == ["0.0.0.0"]
+
+    assert Config(host="0.0.0.0", token=TOKEN, data_dir=tmp_path).bind_addresses() == ["0.0.0.0"]
 
     with pytest.raises(ValueError):
         Config(bind="everywhere", token=TOKEN, data_dir=tmp_path)
-    with pytest.raises(ValueError):
-        Config(host="0.0.0.0", token=TOKEN, data_dir=tmp_path)
-    with pytest.raises(ValueError):
-        Config(host="::", token=TOKEN, data_dir=tmp_path)
 
     lan_url = Config(bind="lan", port=8765, token=TOKEN, data_dir=tmp_path).lan_url
     assert lan_url.startswith("http://") and lan_url.endswith(":8765")
@@ -234,3 +243,60 @@ def test_screen_socket_rejects_bad_token(client):
         with client.websocket_connect("/ws/screen?token=wrong"):
             pass
     assert error.value.code == 4401
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture()
+def live_server(tmp_path):
+    """A real uvicorn server on every interface, as the LAN mode does."""
+    port = free_port()
+    config = Config(
+        host="0.0.0.0", port=port, token=TOKEN, name="TestPC", data_dir=tmp_path / "live"
+    )
+    server = make_server("0.0.0.0", port, create_app(config))
+    thread = threading.Thread(target=server.run, name="test-lan-server", daemon=True)
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started and time.time() < deadline:
+        time.sleep(0.05)
+    assert server.started, "the LAN listener did not start"
+    try:
+        yield port
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_lan_listener_accepts_a_connection(live_server):
+    """The phone connects to the LAN address, not to loopback."""
+    host = lan_address() or "127.0.0.1"
+    with socket.create_connection((host, live_server), timeout=3) as sock:
+        sock.sendall(
+            ("GET /api/ping HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n\r\n"
+             % (host, live_server)).encode("ascii")
+        )
+        chunks = []
+        while True:
+            data = sock.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    reply = b"".join(chunks).decode("utf-8", "replace")
+    assert reply.startswith("HTTP/1.1 200"), reply
+    body = reply.split("\r\n\r\n", 1)[1]
+    assert json.loads(body)["app"] == "pc-pocket"
+
+
+def test_self_check_reports_ok(live_server):
+    assert lan_self_check("127.0.0.1", live_server) == "OK"
+    assert lan_self_check(lan_address() or "127.0.0.1", live_server) == "OK"
+
+
+def test_self_check_reports_a_closed_port():
+    result = lan_self_check("127.0.0.1", free_port(), timeout=1.0)
+    assert result.startswith("FAILED: "), result

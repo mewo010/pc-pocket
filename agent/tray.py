@@ -80,6 +80,18 @@ def run_tray(
             target=show_qr_window, args=(config,), name="pc-pocket-qr", daemon=True
         ).start()
 
+    def open_log(icon, item) -> None:
+        from .logs import log_file_path
+
+        path = log_file_path()
+        if not path.exists():
+            copy_text("No log file yet: %s" % path)
+            return
+        if os.name == "nt":
+            os.startfile(str(path))  # noqa: S606 - opens the default editor
+        else:
+            webbrowser.open(path.as_uri())
+
     def restart(icon, item) -> None:
         icon.stop()
         on_restart()
@@ -93,6 +105,7 @@ def run_tray(
         pystray.MenuItem("Copy address", copy_address),
         pystray.MenuItem("Copy token", copy_token),
         pystray.MenuItem("Show QR code", show_qr),
+        pystray.MenuItem("Open log", open_log),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Restart", restart),
         pystray.MenuItem("Quit", quit_app),

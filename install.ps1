@@ -6,7 +6,9 @@
 
   It makes the venv, installs the requirements, makes a token, adds firewall
   rules for Tailscale (100.64.0.0/10) and for the private home network, and adds
-  a hidden task that starts at login.
+  a hidden task that starts at login. Then it starts the agent and checks
+  http://127.0.0.1:<port>/api/ping and http://<lan-ip>:<port>/api/ping. If a
+  check fails it prints the log tail and stops.
 
   -Mode tailscale  reachable from Tailscale only
   -Mode lan        reachable from the home Wi-Fi only
@@ -158,14 +160,73 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
     -Settings $taskSettings -Principal $taskPrincipal -Force | Out-Null
 
 Write-Host "==> Starting PC Pocket"
-Start-ScheduledTask -TaskName $taskName
-Start-Sleep -Seconds 3
+Write-Host "    The task '$taskName' runs this command line:"
+Write-Host "    `"$venvPythonW`" `"$(Join-Path $Root 'start_agent.pyw')`""
+Write-Host "    Working directory: $Root"
+Write-Host "    User: $env:USERDOMAIN\$env:USERNAME"
+Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+
+function Test-Ping([string]$Url) {
+    try {
+        $reply = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3
+        return ($reply.StatusCode -eq 200)
+    } catch {
+        return $false
+    }
+}
+
+function Show-LogTail {
+    $logFile = Join-Path $Root "logs\pc-pocket.log"
+    if (Test-Path $logFile) {
+        Write-Host "The last lines of logs\pc-pocket.log:" -ForegroundColor Yellow
+        Get-Content $logFile -Tail 25 | ForEach-Object { Write-Host "    $_" }
+    } else {
+        Write-Host "There is no log file at logs\pc-pocket.log yet." -ForegroundColor Yellow
+    }
+}
+
+$pingUrl = "http://127.0.0.1:$Port/api/ping"
+$running = $false
+for ($i = 0; $i -lt 10; $i++) {
+    Start-Sleep -Milliseconds 500
+    if (Test-Ping $pingUrl) { $running = $true; break }
+}
+
+if (-not $running) {
+    Write-Host "The scheduled task did not start the agent. Starting it directly." -ForegroundColor Yellow
+    Start-Process -FilePath $venvPythonW `
+        -ArgumentList ('"' + (Join-Path $Root "start_agent.pyw") + '"') `
+        -WorkingDirectory $Root
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Milliseconds 500
+        if (Test-Ping $pingUrl) { $running = $true; break }
+    }
+}
+
+if (-not $running) {
+    Write-Host "PC Pocket does not answer on 127.0.0.1:$Port." -ForegroundColor Red
+    Write-Host "The task did not start it, or it stopped with an error." -ForegroundColor Red
+    Show-LogTail
+    throw "PC Pocket did not start. Fix the error above, then run this script again."
+}
+Write-Host "PC Pocket answers on 127.0.0.1:$Port." -ForegroundColor Green
 
 # --- show the QR code --------------------------------------------------------
 $lanUrl = ""
 if ($lanIp) { $lanUrl = "http://${lanIp}:$Port/?token=$token" }
 $tailscaleUrl = ""
 if ($tailscaleIp) { $tailscaleUrl = "http://${tailscaleIp}:$Port/?token=$token" }
+
+if ($lanIp) {
+    Write-Host "==> Checking the LAN address"
+    & $venvPython -m agent.selfcheck --host $lanIp --port $Port
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "The PC does not answer on ${lanIp}:$Port, so the phone cannot connect." -ForegroundColor Red
+        Write-Host "Check that Windows sees this network as Private and that the rule 'PC Pocket LAN ($Port)' is on." -ForegroundColor Red
+        Show-LogTail
+        throw "The LAN self-check failed."
+    }
+}
 
 if ($lanUrl) {
     Write-Host ""

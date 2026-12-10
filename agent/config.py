@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PORT = 8765
 
 BIND_MODES = ("tailscale", "lan", "both")
-REFUSED_HOSTS = {"0.0.0.0", "::", "::0", "*", ""}
+ANY_ADDRESS = "0.0.0.0"
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 LOOPBACK = {"127.0.0.1", "localhost"}
 
@@ -53,14 +53,13 @@ def ensure_token(data_dir: Path) -> str:
 
 
 def check_bind_host(host: str) -> str:
-    """Return the host, or refuse it when it is open to everything."""
-    host = (host or "").strip()
-    if host in REFUSED_HOSTS:
-        raise ValueError(
-            "Refusing to bind to %r. Use the LAN address, the Tailscale address "
-            "or 127.0.0.1." % host
-        )
-    return host
+    """Return the host to bind. Any address is allowed now.
+
+    The bearer token and the Windows firewall rules guard the port, not the
+    bind address. Binding 0.0.0.0 keeps the LAN socket open when the address
+    of the adapter changes or the address guess was wrong.
+    """
+    return (host or "").strip()
 
 
 def load_file_config(data_dir: Path) -> dict:
@@ -96,8 +95,37 @@ def tailscale_address() -> str | None:
     return None
 
 
-def lan_address() -> str | None:
-    """IPv4 address of the interface with the default route (the home Wi-Fi/LAN)."""
+def _usable_lan_ip(address: str) -> bool:
+    """True for a normal IPv4 address: not loopback and not 169.254.x.x."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return ip.version == 4 and not (ip.is_loopback or ip.is_link_local)
+
+
+def _interface_name(address: str) -> str:
+    """Name of the adapter that owns the address, for the log."""
+    try:
+        import psutil
+
+        for name, addrs in psutil.net_if_addrs().items():
+            for addr in addrs:
+                if addr.family == socket.AF_INET and addr.address == address:
+                    return name
+    except Exception:
+        return ""
+    return ""
+
+
+def lan_address_info() -> tuple[str | None, str]:
+    """The address the phone should use, and its interface name.
+
+    First choice: the address on the interface with the default route, which is
+    the one the router gives out (the home Wi-Fi or the Ethernet cable). Second:
+    the first IPv4 address that is up, not loopback and not 169.254.x.x.
+    """
+    address = ""
     try:
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -106,29 +134,30 @@ def lan_address() -> str | None:
             address = probe.getsockname()[0]
         finally:
             probe.close()
-        if address and address not in LOOPBACK and address != "0.0.0.0":
-            return address
     except OSError:
-        pass
+        address = ""
+    if address and _usable_lan_ip(address):
+        return address, _interface_name(address)
 
-    # Fallback: first normal IPv4 address on an interface.
     try:
         import psutil
 
-        for addrs in psutil.net_if_addrs().values():
+        stats = psutil.net_if_stats()
+        for name, addrs in psutil.net_if_addrs().items():
+            info = stats.get(name)
+            if info is not None and not info.isup:
+                continue
             for addr in addrs:
-                if addr.family != socket.AF_INET:
-                    continue
-                try:
-                    ip = ipaddress.ip_address(addr.address)
-                except ValueError:
-                    continue
-                if ip.is_loopback or ip.is_link_local or ip in TAILSCALE_NET:
-                    continue
-                return addr.address
+                if addr.family == socket.AF_INET and _usable_lan_ip(addr.address):
+                    return addr.address, name
     except Exception:
-        return None
-    return None
+        return None, ""
+    return None, ""
+
+
+def lan_address() -> str | None:
+    """IPv4 address of the interface with the default route (the home Wi-Fi/LAN)."""
+    return lan_address_info()[0]
 
 
 @dataclass
@@ -179,32 +208,39 @@ class Config:
         )
 
     def bind_addresses(self) -> list[str]:
-        """Every address the server listens on. Loopback is always included."""
-        addresses: list[str] = []
+        """Every host the servers listen on. 0.0.0.0 means every interface."""
         if self.host:
-            addresses.append(self.host)
+            addresses = [self.host]
+        elif self.bind == "tailscale":
+            addresses = [tailscale_address() or "127.0.0.1"]
         else:
-            if self.bind in ("lan", "both"):
-                lan = lan_address()
-                if lan:
-                    addresses.append(lan)
-            if self.bind in ("tailscale", "both"):
-                tailscale = tailscale_address()
-                if tailscale:
-                    addresses.append(tailscale)
-        if not addresses:
+            # lan and both: bind every interface, so a new DHCP lease or a
+            # changed adapter cannot leave the LAN socket closed.
+            addresses = [ANY_ADDRESS]
+
+        # 0.0.0.0 includes loopback, so 127.0.0.1 is only added when it is not
+        # there already: two listeners on the same port cannot share it.
+        if ANY_ADDRESS not in addresses and "127.0.0.1" not in addresses:
             addresses.append("127.0.0.1")
 
         result: list[str] = []
-        for address in addresses + ["127.0.0.1"]:
+        for address in addresses:
             address = check_bind_host(address)
-            if address not in result:
+            if address and address not in result:
                 result.append(address)
         return result
 
     def advertise_addresses(self) -> list[str]:
-        """Addresses to put in the mDNS record. A phone cannot use loopback."""
-        return [a for a in self.bind_addresses() if a not in LOOPBACK] or ["127.0.0.1"]
+        """Addresses to put in the mDNS record. A phone cannot use 0.0.0.0."""
+        usable = [
+            address
+            for address in self.bind_addresses()
+            if address != ANY_ADDRESS and address not in LOOPBACK
+        ]
+        if usable:
+            return usable
+        lan = lan_address()
+        return [lan] if lan else ["127.0.0.1"]
 
     @property
     def lan_url(self) -> str:
